@@ -1,0 +1,23 @@
+# local virtualenv (Windows) — cloud reinstalls from requirements.txt
+.venv/
+__pycache__/
+*.pyc
+
+# runtime state / outputs (not source)
+data/monitor_state.json
+data/monitor_run.log
+data/alerts.log
+data/alerts.csv
+data/config.json
+data/history.json
+data/arbitrage_scrape.csv
+
+# generated reports
+*.pdf
+ARBITRAGE_SCRAPE.html
+VERIFY.html
+REPORT.html
+
+# secrets (never commit)
+data/ebay_credentials.json
+data/.ebay_token.json

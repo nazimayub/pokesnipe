@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PokeSnipe</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">◆</span>
+      <div>
+        <div class="title">PokeSnipe</div>
+        <div class="subtitle">Pokémon auction sniper · Yahoo! Auctions → Buyee</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="status" class="status"></span>
+      <button id="btnRefreshAll" class="btn">↻ Refresh all</button>
+      <button id="btnSettings" class="btn ghost" title="Settings">⚙</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <button id="btnNewWatch" class="btn primary block">＋ New watch</button>
+      <div class="quick">
+        <input id="quickQuery" class="input" placeholder="Quick search… (e.g. リザードンVMAX SSR 308)" />
+        <button id="btnQuick" class="btn block">Search now</button>
+      </div>
+      <div class="side-label">Saved watches</div>
+      <ul id="watchList" class="watch-list"></ul>
+    </aside>
+
+    <section class="content">
+      <div id="compsBar" class="comps-bar hidden"></div>
+      <div id="resultsHead" class="results-head hidden">
+        <div class="rh-left">
+          <h2 id="resultsTitle"></h2>
+          <div id="resultsMeta" class="meta"></div>
+        </div>
+        <div class="rh-right">
+          <select id="typeFilter" class="input slim">
+            <option value="">All types</option>
+            <option value="single">🃏 Single</option>
+            <option value="sealed">📦 Sealed</option>
+            <option value="lot">🗃 Lot</option>
+            <option value="accessory">🎴 Accessory</option>
+          </select>
+          <label class="chk"><input type="checkbox" id="hideWeak" /> Hide weak matches</label>
+          <label class="chk"><input type="checkbox" id="onlyActionable" /> Only BID / WATCH</label>
+          <select id="sortBy" class="input slim">
+            <option value="deal_score">Sort: Deal score</option>
+            <option value="ends">Sort: Ending soonest</option>
+            <option value="current_price">Sort: Lowest price</option>
+            <option value="headroom">Sort: Most headroom</option>
+          </select>
+        </div>
+      </div>
+      <div id="results" class="results"></div>
+      <div id="empty" class="empty">
+        <div class="empty-icon">🃏</div>
+        <h3>Find your next card</h3>
+        <p>Create a watch or run a quick search. The app pulls live auctions,
+           studies recently <em>sold</em> comps, and tells you the smartest max bid —
+           then hands you a 1-click link to Buyee.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Watch editor modal -->
+  <div id="watchModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head"><h3 id="watchModalTitle">New watch</h3><button class="x" data-close>×</button></div>
+      <div class="form-grid">
+        <label>Name<input id="w_name" class="input" placeholder="Charizard VMAX SSR (raw)" /></label>
+        <label>Search query (active listings)<input id="w_query" class="input" placeholder="リザードンVMAX SSR 308" /></label>
+        <label>Comps query <span class="hint">blank = same as search</span><input id="w_comps" class="input" placeholder="リザードンVMAX SSR 308" /></label>
+        <div class="row2">
+          <label>Must include <span class="hint">comma sep — tightens precision</span><input id="w_require" class="input" placeholder="308, SSR" /></label>
+          <label>Exclude <span class="hint">comma sep</span><input id="w_exclude" class="input" placeholder="PSA, BGS, 鑑定, セット" /></label>
+        </div>
+        <div class="types-row">
+          <span class="hint">Item types <span class="hint">(none checked = all)</span></span>
+          <div class="type-checks">
+            <label class="tchk"><input type="checkbox" class="w_type" value="single" /> 🃏 Single</label>
+            <label class="tchk"><input type="checkbox" class="w_type" value="sealed" /> 📦 Sealed</label>
+            <label class="tchk"><input type="checkbox" class="w_type" value="lot" /> 🗃 Lot</label>
+            <label class="tchk"><input type="checkbox" class="w_type" value="accessory" /> 🎴 Accessory</label>
+          </div>
+        </div>
+        <div class="row3">
+          <label>Ending within (hrs)<input id="w_within" class="input" type="number" min="0" placeholder="48" /></label>
+          <label>Max price (¥)<input id="w_pmax" class="input" type="number" min="0" placeholder="—" /></label>
+          <label>Min price (¥)<input id="w_pmin" class="input" type="number" min="0" placeholder="—" /></label>
+        </div>
+        <div class="row3">
+          <label>Sort
+            <select id="w_sort" class="input">
+              <option value="end_soon">Ending soonest</option>
+              <option value="new">Newly listed</option>
+              <option value="price_low">Price: low→high</option>
+              <option value="price_high">Price: high→low</option>
+              <option value="bids">Most bids</option>
+            </select>
+          </label>
+          <label>Max results<input id="w_max" class="input" type="number" min="5" max="100" value="40" /></label>
+          <label>Target factor <span class="hint">blank = default</span><input id="w_factor" class="input" type="number" step="0.05" min="0.1" max="1" placeholder="0.85" /></label>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" data-close>Cancel</button>
+        <button id="btnSaveWatch" class="btn primary">Save watch</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings modal -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head"><h3>Settings</h3><button class="x" data-close>×</button></div>
+      <h4 class="sec">Recommendation</h4>
+      <div class="row3">
+        <label>Target factor <span class="hint">win at this % of market</span><input id="s_factor" class="input" type="number" step="0.05" min="0.1" max="1" /></label>
+        <label>Bid rounding (¥)<input id="s_round" class="input" type="number" min="1" /></label>
+        <label>Min comps for confidence<input id="s_mincomps" class="input" type="number" min="1" /></label>
+      </div>
+      <div class="row2">
+        <label class="chk2"><input type="checkbox" id="s_exfixed" /> Exclude buy-now (即決) comps</label>
+        <label class="chk2"><input type="checkbox" id="s_exflea" /> Exclude flea-market comps</label>
+      </div>
+      <h4 class="sec">Buyee / forwarding fees <span class="hint">used for all-in estimate</span></h4>
+      <div class="row3">
+        <label>Service fee (¥)<input id="f_service" class="input" type="number" /></label>
+        <label>Service fee (%)<input id="f_servicepct" class="input" type="number" step="0.01" /></label>
+        <label>Payment fee (%)<input id="f_paypct" class="input" type="number" step="0.01" /></label>
+      </div>
+      <div class="row3">
+        <label>Domestic shipping (¥)<input id="f_domestic" class="input" type="number" /></label>
+        <label>Intl shipping (¥)<input id="f_intl" class="input" type="number" /></label>
+        <label>JPY per USD <span class="hint">0 = hide USD</span><input id="f_fx" class="input" type="number" step="1" /></label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" data-close>Close</button>
+        <button id="btnSaveSettings" class="btn primary">Save settings</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>
