@@ -26,10 +26,11 @@ else:
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 
 import httpx
-from app import core, store, fx, tcg
+from app import core, store, fx, tcg, scraper, scraper_buynow
+from app.core import _passes_require
 from app.quality import quality
 from app.tcg import HEADERS as TCG_HEADERS
-from app.bidlogic import _round_to
+from app.bidlogic import _round_to, RecSettings, compute_markets
 from app.scraper import JST
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -122,73 +123,144 @@ def log_alert(row):
 
 
 # --- core scan ------------------------------------------------------------- #
-def scan(config, state, tc, rate):
+def _emit(row, reason, on_alert, config):
+    """Fire one alert to every sink (log, CSV, ntfy push, toast, Discord)."""
+    if row.get("ends_h") in ("", None):
+        tail = row["quality"]
+    else:
+        tail = f"{row['quality']} · {row['bids']} bids · ends {row['ends_h']}h"
+    title = f"\U0001F525 {row['card']} +${row['spread']} ({reason})"
+    body = (f"{row['title']}\n¥{row['current']:,} (~${row['current_usd']:.0f}) vs TCG "
+            f"${row['tcg']:.0f}  →  +${row['spread']:.0f} ({row['pct']}%)\n{tail}")
+    print("  ALERT:", title)
+    log_alert(row)
+    push_ntfy(config.get("ntfy_topic"), title, body, row["buyee"])
+    toast(title, body)
+    if on_alert is not None:
+        try:
+            on_alert(row, reason, title, body)
+        except Exception as e:  # noqa: BLE001 - a sink failure must not abort the scan
+            print("  on_alert sink error:", e)
+
+
+def scan(config, state, tc, rate, on_alert=None):
     a = config["alert"]
     settings = store.DEFAULTS["settings"]
     now = datetime.now(JST)
     fired = 0
+    cap = a.get("max_alerts_per_card", 5)
     for p in config["watch"]:
-        tv = tcg.market_value(p["tq"], p["num"], tc)
-        value = tv.get("price")
+        tv = tcg.market_value(p["tq"], p["num"], tc) if p.get("tq") else {}
+        value = tv.get("price")  # USD, from TCGplayer (preferred cross-market value)
+        if not value:
+            # Fallback: value from Yahoo SOLD comps (trimmed median -> USD), so cards
+            # with no TCG price (e.g. number-only watches) still get auto-alerts.
+            try:
+                comps = scraper.fetch_comps(p.get("comps_query") or p["yq"])
+                rc = RecSettings(require_keywords=tuple(p.get("req", [])),
+                                 exclude_keywords=tuple(p.get("exc", [])))
+                mv = compute_markets(comps, rc)["all"].get("market_value")
+                if mv:
+                    value = mv / rate
+            except Exception as e:  # noqa: BLE001 - fallback must not abort the scan
+                print(f"  comps-value fallback failed for {p['name']}: {e}")
         if not value:
             if a.get("require_market_price", True):
-                print(f"  skip {p['name']}: no TCG market price (thin)")
+                print(f"  skip {p['name']}: no TCG or comps value (thin)")
                 continue
-        res = core.run_watch(
-            {"query": p["yq"], "require_keywords": p["req"], "exclude_keywords": p["exc"],
-             "max_results": 40, "sort": "end_soon"}, settings)
-        per_card = 0
-        cap = a.get("max_alerts_per_card", 5)
-        for L in res["listings"]:
-            cur = L["current_price"] or 0
-            if not cur or not value:
-                continue
-            cur_usd = cur / rate
-            spread = value - cur_usd
-            pct = spread / cur_usd * 100 if cur_usd else 0
-            if spread < a["min_spread_usd"] or pct < a["min_spread_pct"]:
-                continue
-            ends_h = L["ends_in_seconds"] / 3600 if L["ends_in_seconds"] else None
-            aid = L["auction_id"]
-            st = state.get(aid, {})
-            reason = None
-            if "new" not in st:
-                reason = "NEW underpriced"
-            elif ends_h is not None and ends_h <= a["final_call_h"] and "final" not in st:
-                reason = "FINAL CALL — ending soon"
-            elif ends_h is not None and ends_h <= a["ending_within_h"] and "ending" not in st:
-                reason = "ending soon"
-            if not reason:
-                continue
+        types = p.get("types", "auctions")
 
-            # Notify up to the per-card cap; mark state for ALL matches either way so the
-            # same auction never re-pings as the same reason on the next scan.
-            if per_card < cap:
-                q = quality(L["yahoo_url"])
-                qlabel = q["grade"] + (f" {q['note']}" if q["note"] else "")
-                row = {"ts": now.isoformat(timespec="minutes"), "reason": reason, "card": p["name"],
-                       "title": L["title"][:60], "current": cur, "current_usd": round(cur_usd, 0),
-                       "tcg": round(value, 0), "spread": round(spread, 0), "pct": round(pct),
-                       "quality": qlabel, "ends_h": round(ends_h) if ends_h is not None else "",
-                       "bids": L["bids"], "buyee": L["buyee_url"]}
-                title = f"\U0001F525 {p['name']} +${row['spread']} ({reason})"
-                body = (f"{row['title']}\n¥{cur:,} (~${row['current_usd']:.0f}) vs TCG ${row['tcg']:.0f}"
-                        f"  →  +${row['spread']:.0f} ({row['pct']}%)\n{qlabel} · {row['bids']} bids · "
-                        f"ends {row['ends_h']}h")
-                print("  ALERT:", title)
-                log_alert(row)
-                push_ntfy(config.get("ntfy_topic"), title, body, row["buyee"])
-                toast(title, body)
-                fired += 1
-                per_card += 1
+        # --- auctions (Yahoo) ------------------------------------------------ #
+        if types in ("auctions", "both"):
+            res = core.run_watch(
+                {"query": p["yq"], "require_keywords": p["req"], "exclude_keywords": p["exc"],
+                 "max_results": 40, "sort": "end_soon"}, settings)
+            per_card = 0
+            for L in res["listings"]:
+                cur = L["current_price"] or 0
+                if not cur or not value:
+                    continue
+                cur_usd = cur / rate
+                spread = value - cur_usd
+                pct = spread / cur_usd * 100 if cur_usd else 0
+                if spread < a["min_spread_usd"] or pct < a["min_spread_pct"]:
+                    continue
+                ends_h = L["ends_in_seconds"] / 3600 if L["ends_in_seconds"] else None
+                aid = L["auction_id"]
+                st = state.get(aid, {})
+                reason = None
+                if "new" not in st:
+                    reason = "NEW underpriced"
+                elif ends_h is not None and ends_h <= a["final_call_h"] and "final" not in st:
+                    reason = "FINAL CALL — ending soon"
+                elif ends_h is not None and ends_h <= a["ending_within_h"] and "ending" not in st:
+                    reason = "ending soon"
+                if not reason:
+                    continue
 
-            st["new"] = True
-            if ends_h is not None and ends_h <= a["final_call_h"]:
-                st["final"] = True
-            if ends_h is not None and ends_h <= a["ending_within_h"]:
-                st["ending"] = True
-            st["last"] = now.isoformat(timespec="minutes")
-            state[aid] = st
+                # Notify up to the per-card cap; mark state for ALL matches either way so the
+                # same auction never re-pings as the same reason on the next scan.
+                if per_card < cap:
+                    q = quality(L["yahoo_url"])
+                    qlabel = q["grade"] + (f" {q['note']}" if q["note"] else "")
+                    row = {"ts": now.isoformat(timespec="minutes"), "reason": reason, "card": p["name"],
+                           "title": L["title"][:60], "current": cur, "current_usd": round(cur_usd, 0),
+                           "tcg": round(value, 0), "spread": round(spread, 0), "pct": round(pct),
+                           "quality": qlabel, "ends_h": round(ends_h) if ends_h is not None else "",
+                           "bids": L["bids"], "buyee": L["buyee_url"]}
+                    _emit(row, reason, on_alert, config)
+                    fired += 1
+                    per_card += 1
+
+                st["new"] = True
+                if ends_h is not None and ends_h <= a["final_call_h"]:
+                    st["final"] = True
+                if ends_h is not None and ends_h <= a["ending_within_h"]:
+                    st["ending"] = True
+                st["last"] = now.isoformat(timespec="minutes")
+                state[aid] = st
+
+        # --- buy-now (Mercari / PayPay / Rakuma) ----------------------------- #
+        if types in ("listings", "both") and value:
+            try:
+                buynow = scraper_buynow.fetch_buynow(p["yq"], max_results=40)
+            except Exception as e:  # noqa: BLE001 - a buy-now fetch failure mustn't abort the scan
+                print(f"  buy-now fetch failed for {p['name']}: {e}")
+                buynow = []
+            req = [k for k in (p.get("req") or []) if str(k).strip()]
+            excl = [k.lower() for k in (p.get("exc") or []) if str(k).strip()]
+            per_card = 0
+            for L in buynow:
+                title = L.title or ""
+                if req and not _passes_require(title, req):
+                    continue
+                if excl and any(k in title.lower() for k in excl):
+                    continue
+                cur = L.price_jpy or 0
+                if not cur:
+                    continue
+                cur_usd = cur / rate
+                spread = value - cur_usd
+                pct = spread / cur_usd * 100 if cur_usd else 0
+                if spread < a["min_spread_usd"] or pct < a["min_spread_pct"]:
+                    continue
+                bid = "bn:" + L.item_id  # state key, namespaced so it can't clash with auctions
+                st = state.get(bid, {})
+                if "new" in st:
+                    continue  # buy-now has no ending phases — alert once per listing
+                reason = "NEW buy-now underpriced"
+                if per_card < cap:
+                    row = {"ts": now.isoformat(timespec="minutes"), "reason": reason, "card": p["name"],
+                           "title": title[:60], "current": cur, "current_usd": round(cur_usd, 0),
+                           "tcg": round(value, 0), "spread": round(spread, 0), "pct": round(pct),
+                           "quality": f"buy-now · {L.marketplace}", "ends_h": "", "bids": 0,
+                           "buyee": L.buyee_url}
+                    _emit(row, reason, on_alert, config)
+                    fired += 1
+                    per_card += 1
+                st["new"] = True
+                st["last"] = now.isoformat(timespec="minutes")
+                state[bid] = st
     return fired
 
 
@@ -197,7 +269,7 @@ def prune_state(state):
     return {k: v for k, v in state.items() if v.get("last", "9999") >= cutoff}
 
 
-def run_once():
+def run_once(on_alert=None):
     config = get_config()
     state = load_json(STATE, {})
     try:
@@ -206,8 +278,15 @@ def run_once():
         print("FX fetch failed:", e); return
     print(f"[{datetime.now(JST):%Y-%m-%d %H:%M}] scanning {len(config['watch'])} cards "
           f"(FX ¥{rate:.1f}/$, push={'on' if config.get('ntfy_topic') else 'OFF'})")
-    with httpx.Client(headers=TCG_HEADERS, timeout=20, follow_redirects=True) as tc:
-        fired = scan(config, state, tc, rate)
+    try:
+        with httpx.Client(headers=TCG_HEADERS, timeout=20, follow_redirects=True) as tc:
+            fired = scan(config, state, tc, rate, on_alert=on_alert)
+    finally:
+        # Release the headless Chromium (only launched if a buy-now watch ran).
+        try:
+            scraper_buynow.fetch_browser.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
     save_json(STATE, prune_state(state))
     print(f"  done — {fired} new alert(s). Log: {ALERTS_LOG}")
     return fired

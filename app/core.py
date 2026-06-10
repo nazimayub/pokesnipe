@@ -6,15 +6,30 @@ from datetime import datetime
 
 import httpx
 
-from . import scraper, store
+from . import scraper, scraper_buynow, store
 from .bidlogic import (
     FeeSettings,
     RecSettings,
     compute_markets,
     filter_comps,
     recommend,
+    recommend_buynow,
 )
+from .cards import looks_like_number, number_matches
 from .scraper import HEADERS, JST
+
+
+def _passes_require(title: str, req: list[str]) -> bool:
+    """All require keywords must be in the title; collector-number tokens are
+    matched fuzzily so formatting variants (114-081, 114 081, full-width) pass."""
+    low = title.lower()
+    for k in req:
+        if looks_like_number(k):
+            if not number_matches(k, title):
+                return False
+        elif k.lower() not in low:
+            return False
+    return True
 
 
 def _rec_settings(cfg_rec: dict, watch: dict) -> RecSettings:
@@ -97,7 +112,7 @@ def run_watch(watch: dict, settings: dict) -> dict:
 
     within = watch.get("ends_within_hours")
     excl = [k.lower() for k in (watch.get("exclude_keywords") or []) if k.strip()]
-    req = [k.lower() for k in (watch.get("require_keywords") or []) if k.strip()]
+    req = [k for k in (watch.get("require_keywords") or []) if k.strip()]
     types = set(watch.get("include_types") or ())
     ref_terms = _ref_terms(watch)
     listings = []
@@ -110,7 +125,7 @@ def run_watch(watch: dict, settings: dict) -> dict:
             continue
         if excl and any(k in title for k in excl):
             continue
-        if req and not all(k in title for k in req):
+        if req and not _passes_require(a.title, req):
             continue
         row = a.to_dict()
         row["rec"] = recommend(a, filtered, rec_cfg, fee_cfg, ref_terms).to_dict()
@@ -145,6 +160,61 @@ def _record_history(watch: dict, result: dict) -> None:
         store.append_history(wid, snap)
     except Exception:  # noqa: BLE001 - history is best-effort
         pass
+
+
+def run_buynow_watch(watch: dict, settings: dict) -> dict:
+    """Scrape buy-now (fixed-price) listings for one watch + price them vs Yahoo
+    sold comps. Same filtering/cohort logic as auctions, instant-buy economics."""
+    rec_cfg = _rec_settings(settings.get("rec", {}), watch)
+    fee_cfg = _fee_settings(settings.get("fees", {}))
+    query = watch["query"]
+    comps_query = (watch.get("comps_query") or "").strip() or query
+
+    result = {
+        "watch_id": watch.get("id"), "name": watch.get("name") or query,
+        "query": query, "comps_query": comps_query,
+        "fetched_at": datetime.now(JST).isoformat(),
+        "error": None, "comps_error": None, "stats": None,
+        "listings": [], "count": 0, "kind": "buynow",
+    }
+
+    # Buy-now listings need Chromium (Buyee anti-bot); comps come from Yahoo (httpx).
+    try:
+        actives = scraper_buynow.fetch_buynow(query, max_results=watch.get("max_results", 40))
+    except Exception as e:  # noqa: BLE001
+        result["error"] = f"{type(e).__name__}: {e}"
+        return result
+    try:
+        comps = scraper.fetch_comps(comps_query)
+    except Exception as e:  # noqa: BLE001
+        comps = []
+        result["comps_error"] = f"{type(e).__name__}: {e}"
+
+    markets = compute_markets(comps, rec_cfg)
+    filtered = filter_comps(comps, rec_cfg)
+    result["stats"] = markets["all"]
+
+    excl = [k.lower() for k in (watch.get("exclude_keywords") or []) if k.strip()]
+    req = [k for k in (watch.get("require_keywords") or []) if k.strip()]
+    types = set(watch.get("include_types") or ())
+    ref_terms = _ref_terms(watch)
+    listings = []
+    for a in actives:
+        title = a.title.lower()
+        if types and a.item_type not in types:
+            continue
+        if excl and any(k in title for k in excl):
+            continue
+        if req and not _passes_require(a.title, req):
+            continue
+        row = a.to_dict()
+        row["rec"] = recommend_buynow(a, filtered, rec_cfg, fee_cfg, ref_terms)
+        listings.append(row)
+
+    listings.sort(key=lambda r: r["rec"]["deal_score"], reverse=True)
+    result["listings"] = listings
+    result["count"] = len(listings)
+    return result
 
 
 def run_watches(watches: list[dict], settings: dict, max_workers: int = 4) -> list[dict]:

@@ -257,6 +257,7 @@ class Recommendation:
     caution: str                      # "" or a warning to verify before bidding
     relevance: float                  # 0..1 title match vs the query
     item_type: str                    # single / sealed / lot / accessory
+    n_used: int = 0                   # how many sold comps backed the market value
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -306,7 +307,7 @@ def recommend(active: ActiveListing, filtered: list[SoldListing],
         return Recommendation(
             "NO_DATA", "No usable sold comps for this search — refine the query.",
             None, None, stats.confidence, active.current_price, None, 0, None,
-            cohort, "", rel, active.item_type)
+            cohort, "", rel, active.item_type, n_used=stats.n_used)
 
     max_bid = _round_to(mv * rec.target_factor, rec.bid_increment)
     headroom = max_bid - cur
@@ -375,4 +376,67 @@ def recommend(active: ActiveListing, filtered: list[SoldListing],
         caution=caution,
         relevance=rel,
         item_type=active.item_type,
+        n_used=stats.n_used,
     )
+
+
+def recommend_buynow(listing, filtered: list[SoldListing],
+                     rec: RecSettings, fees: FeeSettings,
+                     ref_terms: list[str] | None = None) -> dict:
+    """Recommendation for a FIXED-PRICE (buy-now) listing.
+
+    Unlike an auction there's no bidding and no time-decay: the deal is simply the
+    asking price vs the matched-cohort market value. Returns a dict (BUY / PASS /
+    WATCH / NO_DATA) with the spread and an all-in landed cost at the asking price.
+    `listing` needs .item_type, .grade, .price_jpy, .title (BuyNowListing fits)."""
+    stats, cohort = _cohort_stats(listing, filtered, rec)
+    mv = stats.market_value
+    price = listing.price_jpy or 0
+    grade_lbl = f" [{listing.grade}]" if listing.grade else ""
+    rel = match.relevance(listing.title, ref_terms or [])
+    base = {
+        "market_value": mv, "confidence": stats.confidence, "price": listing.price_jpy,
+        "cohort": cohort, "relevance": rel, "item_type": listing.item_type,
+        "n_used": stats.n_used, "all_in": estimate_all_in(price, fees) if price else None,
+    }
+
+    if mv is None or not price:
+        return {**base, "decision": "NO_DATA", "spread": None, "margin_pct": None,
+                "deal_score": 0, "caution": "",
+                "reason": "No usable sold comps for this search — refine the query."}
+
+    spread = mv - price
+    margin_pct = round(spread / price * 100) if price else 0
+    suspicious = stats.low is not None and (price < 0.30 * mv or price < 0.6 * stats.low)
+    caution = ""
+
+    if price >= mv:
+        decision = "PASS"
+        reason = f"Asking ¥{price:,} at/above {cohort} value ¥{mv:,}{grade_lbl}."
+    else:
+        decision = "BUY"
+        reason = f"¥{price:,} vs {cohort} ¥{mv:,}{grade_lbl} — +¥{spread:,} ({margin_pct}%) under market."
+
+    if decision == "BUY":
+        if stats.confidence == "low":
+            decision, caution = "WATCH", "Comps thin/volatile — eyeball the listing."
+        elif rel < 0.25:
+            decision, caution = "WATCH", f"Weak title match ({int(rel*100)}%) — may be a different card. Verify."
+        elif suspicious:
+            decision, caution = "WATCH", ("Price far below comps — likely a different card, "
+                                          "condition, or a lot. Verify it's the same item.")
+        elif listing.item_type in ("lot", "accessory"):
+            caution = f"This is a {listing.item_type}, not a single card — priced vs other {listing.item_type}s."
+
+    discount = max(0.0, spread / mv) if mv else 0.0
+    conf_w = {"high": 1.0, "medium": 0.8, "low": 0.5, "none": 0.0}[stats.confidence]
+    score = min(100.0, discount * 100) * conf_w
+    if suspicious:
+        score *= 0.3
+    if rel < 0.25:
+        score *= 0.25
+    elif rel < 0.5:
+        score *= 0.7
+
+    return {**base, "decision": decision, "reason": reason, "spread": spread,
+            "margin_pct": margin_pct, "deal_score": int(round(score)), "caution": caution}

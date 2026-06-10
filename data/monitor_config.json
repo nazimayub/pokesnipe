@@ -1,5 +1,5 @@
 {
-  "interval_minutes": 20,
+  "interval_minutes": 180,
   "ntfy_topic": "",
   "alert": {
     "min_spread_usd": 50,
@@ -11,10 +11,10 @@
   },
   "watch": [
     {
-      "name": "Mega Darkrai ex SAR 114/081",
+      "name": "Mega Darkrai ex SAR (M5 114/081)",
       "yq": "メガダークライex 114/081",
       "req": [
-        "114"
+        "114/081"
       ],
       "exc": [
         "PSA",
@@ -23,13 +23,15 @@
         "CGC"
       ],
       "tq": "mega darkrai ex 114",
-      "num": "114/081"
+      "num": "114/081",
+      "set": "m5",
+      "types": "both"
     },
     {
-      "name": "Mega Gengar ex 240/193",
+      "name": "Mega Gengar ex SAR (M2a 240/193)",
       "yq": "メガゲンガーex 240/193",
       "req": [
-        "240"
+        "240/193"
       ],
       "exc": [
         "PSA",
@@ -38,13 +40,15 @@
         "CGC"
       ],
       "tq": "mega gengar ex 240",
-      "num": "240/193"
+      "num": "240/193",
+      "set": "m2a",
+      "types": "both"
     },
     {
-      "name": "Mega Darkrai ex 118/081",
+      "name": "Mega Darkrai ex (M5 118/081)",
       "yq": "メガダークライex 118/081",
       "req": [
-        "118"
+        "118/081"
       ],
       "exc": [
         "PSA",
@@ -53,7 +57,26 @@
         "CGC"
       ],
       "tq": "mega darkrai ex 118",
-      "num": "118/081"
+      "num": "118/081",
+      "set": "m5",
+      "types": "both"
+    },
+    {
+      "name": "Giratina VSTAR",
+      "yq": "ポケモンカード 261/172",
+      "req": [
+        "261/172"
+      ],
+      "exc": [
+        "PSA",
+        "BGS",
+        "鑑定",
+        "CGC"
+      ],
+      "tq": "Giratina VSTAR",
+      "num": "261/172",
+      "set": "s12a",
+      "types": "both"
     }
   ]
 }

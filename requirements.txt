@@ -1,3 +1,6 @@
 httpx
 beautifulsoup4
 lxml
+discord.py>=2.3
+playwright>=1.40
+# After install, fetch the browser once:  python -m playwright install chromium

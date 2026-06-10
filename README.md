@@ -17,6 +17,13 @@ Double-click **`run.bat`** (or from a terminal):
 .\.venv\Scripts\python.exe main.py
 ```
 
+### Discord bot (scrape + snipe in Discord)
+
+Prefer a bot over the desktop window? `bot.py` runs the same engine as a Discord bot:
+a **5-hour monitoring update** posts new underpriced / ending-soon deals to a channel,
+plus slash commands (`/snipe`, `/scan`, `/watch`, `/status`, `/here`). Setup and commands
+are in **[BOT.md](BOT.md)**. Launch with `run_bot.bat` or `.\.venv\Scripts\python.exe bot.py`.
+
 ## How to use
 
 1. **Quick search** (sidebar) for a one-off look, or **＋ New watch** to save a search.

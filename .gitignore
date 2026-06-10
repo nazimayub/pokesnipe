@@ -21,3 +21,15 @@ REPORT.html
 # secrets (never commit)
 data/ebay_credentials.json
 data/.ebay_token.json
+data/bot_config.json
+.env
+
+# logged-in browser session — auth cookies, NEVER commit
+data/buyee_profile/
+
+# personal runtime state (not source)
+data/bids.json
+data/cards.json
+data/bid_safety.json
+data/snipe.log
+data/backtest_audit.csv
